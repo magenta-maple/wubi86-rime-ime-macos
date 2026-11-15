@@ -34,6 +34,8 @@ final class MeifengInputController: IMKInputController {
     private var recentInput: RecentInput = .other
     // 中文引号、单引号：第一次前引号，第二次后引号。
     private var quotePair = PunctuationPrefs.PairState()
+    // 四码打满且无候选时，Rime 不再收字母；多出来的英文攒在这里，标点时一并上屏
+    private var unmatchedOverflow = ""
     // 强引用，避免设置窗口闪一下被释放
     private var preferencesWindowController: MeifengPreferencesWindowController?
     // 菜单交给另一个进程绘制，必须自己留着，否则项会被释放掉
@@ -198,6 +200,7 @@ final class MeifengInputController: IMKInputController {
            event.keyCode == UInt16(kVK_Return) || event.keyCode == UInt16(kVK_ANSI_KeypadEnter),
            event.modifierFlags.intersection([.control, .option]).isEmpty,
            RimeSession.shared.bridgeEngine.peekSnapshot()?.isComposing == true {
+            unmatchedOverflow = ""
             RimeSession.shared.bridgeEngine.clearComposition()
             clearPunctuation()
             clearMarkedText()
@@ -207,7 +210,15 @@ final class MeifengInputController: IMKInputController {
             return true
         }
 
-        // 标点在输入法里处理。编码过程中仍交给 Rime，避免打断翻页和选词。
+        if !asciiMode,
+           event.keyCode == UInt16(kVK_Delete),
+           event.modifierFlags.intersection([.control, .option, .command]).isEmpty,
+           !unmatchedOverflow.isEmpty {
+            unmatchedOverflow.removeLast()
+            return consumeRimeUpdate()
+        }
+
+        // 标点在输入法里处理。有候选时交给 Rime，避免打断翻页和选词；无候选时先顶英文上屏再出标点。
         if !asciiMode, let handled = handlePunctuationKey(event) {
             return handled
         }
@@ -239,12 +250,20 @@ final class MeifengInputController: IMKInputController {
             return false
         }
 
-        let handled = RimeSession.shared.bridgeEngine.processKey(mapped.keyCode, modifiers: mapped.modifiers)
-        if handled {
-            applyFourCodePolicies()
+        let engine = RimeSession.shared.bridgeEngine
+        let letter: Character? = {
+            guard let ch = event.charactersIgnoringModifiers?.first?.lowercased().first else { return nil }
+            guard ch.isASCII, ch.isLetter else { return nil }
+            return ch
+        }()
+        let beforeRaw = letter != nil ? engine.rawInput() : ""
+        let handled = engine.processKey(mapped.keyCode, modifiers: mapped.modifiers)
+        if handled { applyFourCodePolicies() }
+        if let letter { absorbRejectedLetter(letter, beforeRaw: beforeRaw) }
+        if handled || !unmatchedOverflow.isEmpty {
             return consumeRimeUpdate()
         }
-        if RimeSession.shared.bridgeEngine.snapshot()?.isComposing == true {
+        if engine.snapshot()?.isComposing == true {
             return true
         }
         passToClient = true
@@ -335,13 +354,14 @@ final class MeifengInputController: IMKInputController {
         }
     }
 
-    // 未组字时拦截标点。返回 nil 表示这颗键继续交给 Rime。
+    // 拦截标点。组字且无候选时先顶编码上屏再出标点；有候选时返回 nil，继续交给 Rime。
     private func handlePunctuationKey(_ event: NSEvent) -> Bool? {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags.contains(.control) || flags.contains(.option) {
             return nil
         }
-        let composing = RimeSession.shared.bridgeEngine.snapshot()?.isComposing == true
+        let snap = RimeSession.shared.bridgeEngine.peekSnapshot()
+        let composing = snap?.isComposing == true
         let ch = event.characters
 
         if !punctSymbols.isEmpty {
@@ -361,11 +381,48 @@ final class MeifengInputController: IMKInputController {
             return nil
         }
 
-        guard !composing, let ch, let item = PunctuationPrefs.item(for: ch) else {
+        guard let ch, let item = PunctuationPrefs.item(for: ch) else {
             return nil
+        }
+        if composing {
+            let preedit = snap?.preedit ?? ""
+            let hasSpecial = DateTimeCandidates.candidates(for: preedit) != nil
+            // 有候选（含日期时间预置）时不拦截，留给翻页和选词。
+            if hasSpecial || !(snap?.candidates.isEmpty ?? true) {
+                return nil
+            }
+            commitRawComposition()
+        } else if !unmatchedOverflow.isEmpty {
+            commitRawComposition()
         }
         applyPunctuation(item)
         return true
+    }
+
+    /// 把当前编码（英文）和四码之后多出来的字母直接上屏并清空组字。调用方须已持有 beginInput。
+    private func commitRawComposition() {
+        let overflow = unmatchedOverflow
+        unmatchedOverflow = ""
+        let engine = RimeSession.shared.bridgeEngine
+        let snap = engine.peekSnapshot()
+        let composing = snap?.isComposing == true
+        guard composing || !overflow.isEmpty else { return }
+        var raw = ""
+        if composing {
+            let preedit = snap?.preedit ?? ""
+            let typed = engine.rawInput()
+            let code = typed.isEmpty ? preedit : typed
+            raw = String(code.filter { $0.isLetter || $0.isNumber })
+        }
+        let combined = raw + overflow
+        if !combined.isEmpty {
+            insertText(combined)
+        }
+        engine.clearComposition()
+        clearMarkedText()
+        panel.hide()
+        specialPreedit = ""
+        specialPage = 0
     }
 
     // 标点候选的选词和翻页。处理了返回 true。
@@ -531,6 +588,7 @@ final class MeifengInputController: IMKInputController {
     // 预置候选上屏并清空 Rime 编码。
     private func commitSpecial(_ text: String) {
         insertText(text)
+        unmatchedOverflow = ""
         RimeSession.shared.bridgeEngine.clearComposition()
         panel.hide()
         clearMarkedText()
@@ -584,6 +642,7 @@ final class MeifengInputController: IMKInputController {
         guard Self.isFullFourCode(code) else { return }
         guard DateTimeCandidates.candidates(for: preedit) == nil else { return }
         if clear, snap.candidates.isEmpty {
+            unmatchedOverflow = ""
             engine.clearComposition()
             return
         }
@@ -597,25 +656,58 @@ final class MeifengInputController: IMKInputController {
         return code.allSatisfy { $0.isASCII && $0.isLetter }
     }
 
+    private func isUnmatched(_ snap: RimeContextSnapshot) -> Bool {
+        guard snap.isComposing else { return false }
+        if DateTimeCandidates.candidates(for: snap.preedit ?? "") != nil { return false }
+        return snap.candidates.isEmpty
+    }
+
+    private func displayPreedit(_ preedit: String) -> String {
+        guard !unmatchedOverflow.isEmpty else { return preedit }
+        let typed = RimeSession.shared.bridgeEngine.rawInput()
+        let code = typed.isEmpty ? preedit : typed
+        return code + unmatchedOverflow
+    }
+
+    private func absorbRejectedLetter(_ letter: Character, beforeRaw: String) {
+        let engine = RimeSession.shared.bridgeEngine
+        let after = engine.rawInput()
+        if after != beforeRaw {
+            if let snap = engine.peekSnapshot(), !isUnmatched(snap) {
+                unmatchedOverflow = ""
+            }
+            return
+        }
+        guard let snap = engine.peekSnapshot(), isUnmatched(snap) else { return }
+        unmatchedOverflow.append(letter)
+    }
+
     @discardableResult
     private func consumeRimeUpdate() -> Bool {
         let engine = RimeSession.shared.bridgeEngine
         guard let snap = engine.snapshot() else { return true }
 
+        if !snap.candidates.isEmpty { unmatchedOverflow = "" }
         if let commit = snap.commitText, !commit.isEmpty {
-            insertText(commit)
+            insertText(commit + unmatchedOverflow)
+            unmatchedOverflow = ""
+            clearMarkedText()
+        } else if !snap.isComposing, !unmatchedOverflow.isEmpty {
+            insertText(unmatchedOverflow)
+            unmatchedOverflow = ""
             clearMarkedText()
         }
 
-        let preedit = snap.preedit ?? ""
-        let special = DateTimeCandidates.candidates(for: preedit)
+        let rimePreedit = snap.preedit ?? ""
+        let preedit = displayPreedit(rimePreedit)
+        let special = DateTimeCandidates.candidates(for: rimePreedit)
         let texts: [String] = special ?? snap.candidates.map(\.text)
         // 备注来自 Rime 候选的 comment；预置候选（日期时间）没有备注。
         let comments: [String] = special == nil ? snap.candidates.map { $0.comment ?? "" } : []
 
-        if snap.isComposing || !texts.isEmpty {
+        if snap.isComposing || !texts.isEmpty || !unmatchedOverflow.isEmpty {
             setMarkedText(preedit)
-            showCandidates(texts, comments: comments, preedit: preedit)
+            showCandidates(texts, comments: comments, preedit: rimePreedit)
         } else {
             panel.hide()
             if snap.commitText == nil || snap.commitText?.isEmpty == true {
@@ -957,10 +1049,13 @@ final class MeifengInputController: IMKInputController {
         if let snap = engine.snapshot() {
             if let commit = snap.commitText, !commit.isEmpty {
                 insertText(commit)
-            } else if forceCommitRaw, let preedit = snap.preedit, !preedit.isEmpty {
-                insertText(preedit.filter { $0.isLetter || $0.isNumber })
+            } else if forceCommitRaw {
+                let raw = (snap.preedit ?? "").filter { $0.isLetter || $0.isNumber }
+                let combined = String(raw) + unmatchedOverflow
+                if !combined.isEmpty { insertText(combined) }
             }
         }
+        unmatchedOverflow = ""
         engine.clearComposition()
     }
 
