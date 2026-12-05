@@ -814,7 +814,7 @@ private final class SettingsRootView: NSView {
         return page(
             title: "账户",
             subtitle: "登录门户同步账号。",
-            content: card(title: nil, subtitle: nil, content: account)
+            content: account
         )
     }
 

@@ -20,11 +20,20 @@ final class AccountSyncSettingsView: NSView {
     private let accountLabel = NSTextField(wrappingLabelWithString: "")
     private let loginButton = NSButton(title: "登录", target: nil, action: nil)
     private let logoutButton = NSButton(title: "退出登录", target: nil, action: nil)
+    private let longLivedCheck = NSButton(checkboxWithTitle: "长期保持登录", target: nil, action: nil)
+    private let longLivedHint = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let registerInfoLabel = NSTextField(wrappingLabelWithString: "")
     private let registerApplyButton = NSButton(title: "在浏览器中申请注册", target: nil, action: nil)
     private let registerSection = NSStackView()
     private let loginForm = NSStackView()
+    // 登录设备：已登录时列出仍有效的会话，可逐个退出
+    private let sessionsSection = NSStackView()
+    private let sessionsList = NSStackView()
+    private let sessionsHint = NSTextField(wrappingLabelWithString: "")
+    private let sessionsStatus = NSTextField(wrappingLabelWithString: "")
+    private var sessions: [WubiCloudAPI.DeviceSession] = []
+    private var sessionsRequest = 0
     // 账号数据区：删除线上同步数据 / 注销账号
     private let accountDataSection = NSStackView()
     private let accountDataInfo = NSTextField(wrappingLabelWithString: "")
@@ -74,25 +83,38 @@ final class AccountSyncSettingsView: NSView {
         loginForm.orientation = .vertical
         loginForm.alignment = .leading
         loginForm.spacing = 8
+        longLivedCheck.state = .on
+        longLivedCheck.font = .systemFont(ofSize: 13)
+        longLivedHint.font = .systemFont(ofSize: 12)
+        longLivedHint.textColor = .secondaryLabelColor
+        longLivedHint.preferredMaxLayoutWidth = 460
+        longLivedHint.stringValue = "开启后此设备保持登录，可在登录后的「登录设备」里退出。关闭后登录会在一段时间后失效。"
+
         loginForm.addArrangedSubview(labeled("请求地址", baseField))
         loginForm.addArrangedSubview(labeled("邮箱", emailField))
         loginForm.addArrangedSubview(labeled("密码", passwordField))
+        loginForm.addArrangedSubview(longLivedCheck)
+        loginForm.addArrangedSubview(longLivedHint)
         loginForm.addArrangedSubview(buttonRow([loginButton]))
 
         registerInfoLabel.font = .systemFont(ofSize: 12)
         registerInfoLabel.textColor = .secondaryLabelColor
-        registerInfoLabel.preferredMaxLayoutWidth = 460
+        registerInfoLabel.preferredMaxLayoutWidth = 520
         registerInfoLabel.stringValue = RegistrationApplyCopy.hint
 
         registerApplyButton.target = self
         registerApplyButton.action = #selector(openRegisterApplyPage)
         registerApplyButton.bezelStyle = .rounded
+        let registerBody = NSStackView(views: [registerInfoLabel, buttonRow([registerApplyButton])])
+        registerBody.orientation = .vertical
+        registerBody.alignment = .leading
+        registerBody.spacing = 8
+        let registerCard = makeSectionCard(title: "申请注册", content: registerBody)
         registerSection.orientation = .vertical
         registerSection.alignment = .leading
-        registerSection.spacing = 8
-        registerSection.addArrangedSubview(sectionTitle("申请注册"))
-        registerSection.addArrangedSubview(registerInfoLabel)
-        registerSection.addArrangedSubview(buttonRow([registerApplyButton]))
+        registerSection.spacing = 0
+        registerSection.translatesAutoresizingMaskIntoConstraints = false
+        registerSection.addArrangedSubview(registerCard)
 
         clearSyncButton.target = self
         clearSyncButton.action = #selector(clearSyncClicked)
@@ -102,27 +124,61 @@ final class AccountSyncSettingsView: NSView {
         destroyAccountButton.bezelStyle = .rounded
         accountDataInfo.font = .systemFont(ofSize: 12)
         accountDataInfo.textColor = .secondaryLabelColor
-        accountDataInfo.preferredMaxLayoutWidth = 460
+        accountDataInfo.preferredMaxLayoutWidth = 520
         accountDataInfo.stringValue = "删除线上同步数据：清空云端备份的个人词库，同步次数归零；本机词库和账号资料不受影响。\n注销账号：永久删除账号及全部线上数据（个人词库备份、本人提交的词条、邀请码、邮箱验证记录、本人提交的注册申请），无法登录也无法恢复；本机词库仍保留在本地。\n两项操作都需要输入完整账号邮箱后才能执行。"
+        let accountDataBody = NSStackView(views: [accountDataInfo, buttonRow([clearSyncButton, destroyAccountButton])])
+        accountDataBody.orientation = .vertical
+        accountDataBody.alignment = .leading
+        accountDataBody.spacing = 8
+        let accountDataCard = makeSectionCard(title: "账号数据", content: accountDataBody)
         accountDataSection.orientation = .vertical
         accountDataSection.alignment = .leading
-        accountDataSection.spacing = 8
-        accountDataSection.addArrangedSubview(sectionTitle("账号数据"))
-        accountDataSection.addArrangedSubview(accountDataInfo)
-        accountDataSection.addArrangedSubview(buttonRow([clearSyncButton, destroyAccountButton]))
+        accountDataSection.spacing = 0
+        accountDataSection.translatesAutoresizingMaskIntoConstraints = false
+        accountDataSection.addArrangedSubview(accountDataCard)
+
+        sessionsHint.font = .systemFont(ofSize: 12)
+        sessionsHint.textColor = .secondaryLabelColor
+        sessionsHint.preferredMaxLayoutWidth = 520
+        sessionsHint.stringValue = "可退出仍在登录的设备。退出当前设备会同时退出本机。"
+        sessionsStatus.font = .systemFont(ofSize: 12)
+        sessionsStatus.textColor = .secondaryLabelColor
+        sessionsStatus.preferredMaxLayoutWidth = 520
+        sessionsStatus.maximumNumberOfLines = 2
+        sessionsStatus.isHidden = true
+        sessionsList.orientation = .vertical
+        sessionsList.alignment = .leading
+        sessionsList.spacing = 10
+        sessionsList.translatesAutoresizingMaskIntoConstraints = false
+        let sessionsBody = NSStackView(views: [sessionsHint, sessionsStatus, sessionsList])
+        sessionsBody.orientation = .vertical
+        sessionsBody.alignment = .leading
+        sessionsBody.spacing = 8
+        sessionsBody.translatesAutoresizingMaskIntoConstraints = false
+        let sessionsCard = makeSectionCard(title: "登录设备", content: sessionsBody)
+        sessionsSection.orientation = .vertical
+        sessionsSection.alignment = .leading
+        sessionsSection.spacing = 0
+        sessionsSection.translatesAutoresizingMaskIntoConstraints = false
+        sessionsSection.isHidden = true
+        sessionsSection.addArrangedSubview(sessionsCard)
+
+        let loginBody = NSStackView(views: [accountLabel, loginForm, logoutButton, statusLabel])
+        loginBody.orientation = .vertical
+        loginBody.alignment = .leading
+        loginBody.spacing = 8
+        loginBody.translatesAutoresizingMaskIntoConstraints = false
+        let loginCard = makeSectionCard(title: "登录", content: loginBody)
 
         let root = NSStackView(views: [
-            sectionTitle("登录"),
-            accountLabel,
-            loginForm,
-            logoutButton,
-            statusLabel,
+            loginCard,
+            sessionsSection,
             registerSection,
             accountDataSection
         ])
         root.orientation = .vertical
         root.alignment = .leading
-        root.spacing = 8
+        root.spacing = 12
         root.translatesAutoresizingMaskIntoConstraints = false
         addSubview(root)
         NSLayoutConstraint.activate([
@@ -130,13 +186,52 @@ final class AccountSyncSettingsView: NSView {
             root.trailingAnchor.constraint(equalTo: trailingAnchor),
             root.topAnchor.constraint(equalTo: topAnchor),
             root.bottomAnchor.constraint(equalTo: bottomAnchor),
+            loginCard.widthAnchor.constraint(equalTo: root.widthAnchor),
+            sessionsSection.widthAnchor.constraint(equalTo: root.widthAnchor),
+            registerSection.widthAnchor.constraint(equalTo: root.widthAnchor),
+            accountDataSection.widthAnchor.constraint(equalTo: root.widthAnchor),
+            registerCard.widthAnchor.constraint(equalTo: registerSection.widthAnchor),
+            accountDataCard.widthAnchor.constraint(equalTo: accountDataSection.widthAnchor),
+            sessionsCard.widthAnchor.constraint(equalTo: sessionsSection.widthAnchor),
+            sessionsBody.widthAnchor.constraint(equalTo: sessionsCard.widthAnchor, constant: -28),
+            sessionsList.widthAnchor.constraint(equalTo: sessionsBody.widthAnchor),
             baseField.widthAnchor.constraint(equalToConstant: 320),
             emailField.widthAnchor.constraint(equalToConstant: 320),
             passwordField.widthAnchor.constraint(equalToConstant: 320)
         ])
     }
 
-    private func refresh() {
+    /// 分块外框：用 Auto Layout 容器，不用 NSBox（嵌在 Stack 里高度会算错、内容叠在一起）。
+    private func makeSectionCard(title: String, content: NSView) -> NSView {
+        let titleLabel = NSTextField(labelWithString: title)
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.alignment = .left
+        titleLabel.setContentHuggingPriority(.defaultHigh, for: .vertical)
+
+        let stack = NSStackView(views: [titleLabel, content])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.setContentHuggingPriority(.required, for: .vertical)
+        stack.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        let card = SectionCardView(solid: true)
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.setContentHuggingPriority(.required, for: .vertical)
+        card.setContentCompressionResistancePriority(.required, for: .vertical)
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+            content.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+        return card
+    }
+
+    private func refresh(reloadSessions: Bool = true) {
         let loggedIn = WubiCloudConfig.isLoggedIn
         baseField.stringValue = WubiCloudConfig.baseURL
         if emailField.stringValue.isEmpty {
@@ -154,7 +249,23 @@ final class AccountSyncSettingsView: NSView {
         registerSection.isHidden = loggedIn
         // 账号数据只在已登录时展示
         accountDataSection.isHidden = !loggedIn
+        sessionsSection.isHidden = !loggedIn
         loginButton.isEnabled = !busy
+        logoutButton.isEnabled = !busy
+        clearSyncButton.isEnabled = !busy
+        destroyAccountButton.isEnabled = !busy
+        if loggedIn {
+            if reloadSessions {
+                loadSessions()
+            } else {
+                renderSessions(sessions)
+            }
+        } else {
+            sessions = []
+            sessionsRequest += 1
+            renderSessions([])
+            setSessionsStatus("")
+        }
     }
 
     @objc private func openRegisterApplyPage() {
@@ -175,6 +286,7 @@ final class AccountSyncSettingsView: NSView {
             return
         }
         let base = baseField.stringValue
+        let keep = longLivedCheck.state == .on
         guard !busy else { return }
         busy = true
         statusLabel.textColor = .secondaryLabelColor
@@ -182,7 +294,7 @@ final class AccountSyncSettingsView: NSView {
         refresh()
         Task {
             do {
-                let info = try await WubiCloudAPI.login(email: mail, password: password, baseURL: base)
+                let info = try await WubiCloudAPI.login(email: mail, password: password, longLived: keep, baseURL: base)
                 let name = info.nickname.isEmpty ? info.email : info.nickname
                 await MainActor.run {
                     self.passwordField.stringValue = ""
@@ -211,6 +323,354 @@ final class AccountSyncSettingsView: NSView {
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.stringValue = "已退出登录"
         refresh()
+    }
+
+    // 读取登录设备。后发的请求覆盖先返回的结果。
+    private func loadSessions() {
+        guard WubiCloudConfig.isLoggedIn else {
+            sessions = []
+            renderSessions([])
+            setSessionsStatus("")
+            return
+        }
+        sessionsRequest += 1
+        let token = sessionsRequest
+        if sessions.isEmpty {
+            setSessionsStatus("正在读取…")
+        }
+        Task {
+            do {
+                let list = try await WubiCloudAPI.listSessions()
+                let ordered = list.sorted { ($0.current == true ? 0 : 1) < ($1.current == true ? 0 : 1) }
+                await MainActor.run {
+                    guard token == self.sessionsRequest, WubiCloudConfig.isLoggedIn else { return }
+                    self.sessions = ordered
+                    self.renderSessions(ordered)
+                    self.setSessionsStatus(ordered.isEmpty ? "暂无登录设备" : "")
+                }
+            } catch {
+                await MainActor.run {
+                    guard token == self.sessionsRequest, WubiCloudConfig.isLoggedIn else { return }
+                    self.setSessionsStatus(error.localizedDescription, isError: true)
+                }
+            }
+        }
+    }
+
+    @objc private func revokeSessionClicked(_ sender: NSButton) {
+        guard !busy else { return }
+        let id = sender.tag
+        guard let item = sessions.first(where: { $0.id == id }) else { return }
+        let name = sessionTitle(item)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "退出该设备"
+        alert.informativeText = item.current == true
+            ? "这是当前设备（\(name)），退出后需要重新登录。"
+            : "「\(name)」上的登录会立即失效。"
+        alert.addButton(withTitle: "退出")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let current = item.current == true
+        busy = true
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.stringValue = "正在退出该设备…"
+        refresh(reloadSessions: false)
+        Task {
+            do {
+                let message = try await WubiCloudAPI.revokeSession(id: id)
+                await MainActor.run {
+                    if current {
+                        WubiCloudConfig.logout()
+                        self.passwordField.stringValue = ""
+                    }
+                    self.statusLabel.textColor = .systemGreen
+                    self.statusLabel.stringValue = message
+                    self.busy = false
+                    self.refresh()
+                }
+            } catch {
+                await MainActor.run {
+                    self.statusLabel.textColor = .systemRed
+                    self.statusLabel.stringValue = error.localizedDescription
+                    self.busy = false
+                    self.refresh(reloadSessions: false)
+                }
+            }
+        }
+    }
+
+    private func renderSessions(_ list: [WubiCloudAPI.DeviceSession]) {
+        for view in sessionsList.arrangedSubviews {
+            sessionsList.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        if list.isEmpty {
+            return
+        }
+        var index = 0
+        while index < list.count {
+            let first = sessionRow(list[index])
+            let second: NSView
+            if index + 1 < list.count {
+                second = sessionRow(list[index + 1])
+            } else {
+                second = NSView()
+            }
+            let row = NSStackView(views: [first, second])
+            row.orientation = .horizontal
+            row.alignment = .top
+            row.distribution = .fillEqually
+            row.spacing = 10
+            row.translatesAutoresizingMaskIntoConstraints = false
+            sessionsList.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: sessionsList.widthAnchor).isActive = true
+            index += 2
+        }
+    }
+
+    private func sessionRow(_ item: WubiCloudAPI.DeviceSession) -> NSView {
+        let title = NSTextField(labelWithString: sessionTitle(item))
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.lineBreakMode = .byTruncatingMiddle
+        title.maximumNumberOfLines = 1
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let badges = NSStackView()
+        badges.orientation = .horizontal
+        badges.alignment = .centerY
+        badges.spacing = 6
+        badges.setContentHuggingPriority(.required, for: .horizontal)
+        badges.setContentCompressionResistancePriority(.required, for: .horizontal)
+        if item.current == true {
+            badges.addArrangedSubview(sessionBadge("本机", accent: true))
+        }
+        if item.long_lived == true {
+            badges.addArrangedSubview(sessionBadge("长期", accent: false))
+        }
+
+        let head = NSStackView(views: [title, badges])
+        head.orientation = .horizontal
+        head.alignment = .centerY
+        head.spacing = 10
+        head.distribution = .fill
+
+        let metaCol = NSStackView()
+        metaCol.orientation = .vertical
+        metaCol.alignment = .leading
+        metaCol.spacing = 3
+        for view in sessionMetaViews(item) {
+            metaCol.addArrangedSubview(view)
+        }
+
+        let button = NSButton(
+            title: item.current == true ? "退出本机" : "退出此设备",
+            target: self,
+            action: #selector(revokeSessionClicked(_:))
+        )
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.tag = item.id
+        button.isEnabled = !busy
+
+        let content = NSStackView(views: [head, metaCol, button])
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 8
+        content.translatesAutoresizingMaskIntoConstraints = false
+
+        let card = SectionCardView(solid: false)
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            content.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            content.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
+            head.widthAnchor.constraint(equalTo: content.widthAnchor),
+            metaCol.widthAnchor.constraint(equalTo: content.widthAnchor)
+        ])
+        return card
+    }
+
+    private func sessionBadge(_ text: String, accent: Bool) -> NSView {
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 10, weight: .semibold)
+        label.drawsBackground = false
+        label.alignment = .center
+        let tint: NSColor = accent ? .controlAccentColor : .secondaryLabelColor
+        label.textColor = tint
+        let box = NSView()
+        box.wantsLayer = true
+        box.layer?.cornerRadius = 4
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            box.layer?.backgroundColor = tint.withAlphaComponent(0.14).cgColor
+        }
+        label.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 6),
+            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -6),
+            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 2),
+            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -2)
+        ])
+        return box
+    }
+
+    private func setSessionsStatus(_ text: String, isError: Bool = false) {
+        sessionsStatus.stringValue = text
+        sessionsStatus.textColor = isError ? .systemRed : .secondaryLabelColor
+        sessionsStatus.isHidden = text.isEmpty
+    }
+
+    private func sessionTitle(_ item: WubiCloudAPI.DeviceSession) -> String {
+        let name = compactDeviceName(item.device_name)
+        if !name.isEmpty { return name }
+        let client = item.client?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !client.isEmpty { return clientLabel(client) }
+        return "未知设备"
+    }
+
+    /// 设备名过长（常见于 UA）时截断；已知浏览器 UA 换成简短描述。
+    private func compactDeviceName(_ raw: String?) -> String {
+        let name = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !name.isEmpty else { return "" }
+        let lower = name.lowercased()
+        if lower.contains("mozilla/") || lower.contains("applewebkit") {
+            if lower.contains("edg/") { return "Edge 浏览器" }
+            if lower.contains("chrome/") { return "Chrome 浏览器" }
+            if lower.contains("firefox/") { return "Firefox 浏览器" }
+            if lower.contains("safari/") && !lower.contains("chrome/") { return "Safari 浏览器" }
+            return "网页浏览器"
+        }
+        if name.count > 36 {
+            let prefix = name.prefix(18)
+            let suffix = name.suffix(12)
+            return "\(prefix)…\(suffix)"
+        }
+        return name
+    }
+
+    private func sessionMetaViews(_ item: WubiCloudAPI.DeviceSession) -> [NSView] {
+        var views: [NSView] = []
+        var platform: [String] = []
+        if let client = item.client?.trimmingCharacters(in: .whitespacesAndNewlines), !client.isEmpty {
+            let labeled = clientLabel(client)
+            if labeled != sessionTitle(item) {
+                platform.append(labeled)
+            }
+        }
+        if let ip = item.ip?.trimmingCharacters(in: .whitespacesAndNewlines), !ip.isEmpty {
+            platform.append(ip)
+        }
+        if !platform.isEmpty {
+            views.append(sessionMetaText(platform.joined(separator: " · ")))
+        }
+        if let created = formatSessionTime(item.created_at) {
+            views.append(sessionTimeRow(label: "登录", absolute: created, relative: formatSessionRelative(item.created_at)))
+        }
+        if let used = formatSessionTime(item.last_used_at) {
+            views.append(sessionTimeRow(label: "最近使用", absolute: used, relative: formatSessionRelative(item.last_used_at)))
+        }
+        if item.long_lived != true {
+            if let exp = formatSessionTime(item.expires_at) {
+                views.append(sessionTimeRow(label: "到期", absolute: exp, relative: nil))
+            } else {
+                views.append(sessionMetaText("会过期"))
+            }
+        }
+        return views
+    }
+
+    private func sessionMetaText(_ text: String) -> NSView {
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 11)
+        label.textColor = .secondaryLabelColor
+        label.lineBreakMode = .byTruncatingMiddle
+        label.maximumNumberOfLines = 1
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return label
+    }
+
+    /// 标签固定宽、绝对时间等宽数字对齐；相对时间用更浅的颜色跟在后面。
+    private func sessionTimeRow(label: String, absolute: String, relative: String?) -> NSView {
+        let key = NSTextField(labelWithString: label)
+        key.font = .systemFont(ofSize: 11)
+        key.textColor = .secondaryLabelColor
+        key.alignment = .left
+        key.setContentHuggingPriority(.required, for: .horizontal)
+        key.setContentCompressionResistancePriority(.required, for: .horizontal)
+        key.widthAnchor.constraint(equalToConstant: 56).isActive = true
+
+        let value = NSTextField(labelWithString: absolute)
+        value.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        value.textColor = .secondaryLabelColor
+        value.setContentHuggingPriority(.required, for: .horizontal)
+        value.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let row = NSStackView(views: [key, value])
+        row.orientation = .horizontal
+        row.alignment = .firstBaseline
+        row.spacing = 8
+        if let relative, !relative.isEmpty {
+            let ago = NSTextField(labelWithString: relative)
+            ago.font = .systemFont(ofSize: 11)
+            ago.textColor = .tertiaryLabelColor
+            ago.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+            row.addArrangedSubview(ago)
+        }
+        return row
+    }
+
+    private func formatSessionTime(_ raw: String?) -> String? {
+        let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty else { return nil }
+        // 已是「yyyy-MM-dd HH:mm:ss」时去掉秒，更紧凑
+        if text.count >= 19,
+           text[text.index(text.startIndex, offsetBy: 4)] == "-",
+           text[text.index(text.startIndex, offsetBy: 10)] == " " {
+            return String(text.prefix(16))
+        }
+        return text
+    }
+
+    private func formatSessionRelative(_ raw: String?) -> String? {
+        let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty else { return nil }
+        guard let date = parseSessionDate(text) else { return text }
+        let sec = max(0, Int(Date().timeIntervalSince(date)))
+        switch sec {
+        case ..<60: return "刚刚"
+        case ..<3600: return "\(sec / 60) 分钟前"
+        case ..<86_400: return "\(sec / 3600) 小时前"
+        default: return "\(sec / 86_400) 天前"
+        }
+    }
+
+    private func parseSessionDate(_ text: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        for format in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: text) { return date }
+        }
+        return ISO8601DateFormatter().date(from: text)
+    }
+
+    private func clientLabel(_ client: String) -> String {
+        switch client {
+        case "wubi86-ios": return "iOS 输入法"
+        case "wubi86-macos": return "macOS 输入法"
+        case "wubi86-windows": return "Windows 输入法"
+        case "wubi86-android": return "Android 输入法"
+        case "wubi-dict-editor": return "码表助手"
+        case "ios-wubi-manager": return "注册管理"
+        case "diary-vue": return "日记网页"
+        case "diary-ios": return "日记 iOS"
+        default: return client
+        }
     }
 
     // 删除线上同步数据：只清空云端个人词库，账号保持登录；需输入完整账号邮箱确认
@@ -333,6 +793,39 @@ final class AccountSyncSettingsView: NSView {
         row.alignment = .centerY
         row.spacing = 8
         return row
+    }
+}
+
+/// 分区外框 / 登录设备卡片：浅底+描边，跟随系统外观刷新边框色。
+private final class SectionCardView: NSView {
+    private let solid: Bool
+
+    init(solid: Bool = true) {
+        self.solid = solid
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = solid ? 10 : 8
+        layer?.borderWidth = 1
+        applyChrome()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyChrome()
+    }
+
+    private func applyChrome() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let fill = solid
+                ? NSColor.controlBackgroundColor
+                : NSColor.controlBackgroundColor.withAlphaComponent(0.55)
+            layer?.backgroundColor = fill.cgColor
+            layer?.borderColor = NSColor.separatorColor.cgColor
+        }
     }
 }
 

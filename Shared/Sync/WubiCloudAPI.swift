@@ -83,15 +83,42 @@ enum WubiCloudAPI {
         let token: String
     }
 
-    // POST user/login，成功后写入本地账号
-    static func login(email: String, password: String, baseURL: String = WubiCloudConfig.baseURL) async throws -> WubiCloudUserInfo {
+    /// 仍在登录的设备（GET user/sessions 的 data.list）
+    struct DeviceSession: Decodable, Identifiable, Equatable {
+        let id: Int
+        let client: String?
+        let device_name: String?
+        let user_agent: String?
+        let ip: String?
+        let long_lived: Bool?
+        let created_at: String?
+        let last_used_at: String?
+        let expires_at: String?
+        let current: Bool?
+    }
+
+    private struct SessionListData: Decodable {
+        let list: [DeviceSession]?
+    }
+
+    // POST user/login，成功后写入本地账号。longLived 为 true 时申请长期会话，并带上本机名称。
+    static func login(
+        email: String,
+        password: String,
+        longLived: Bool = true,
+        baseURL: String = WubiCloudConfig.baseURL
+    ) async throws -> WubiCloudUserInfo {
         let url = try makeURL(base: baseURL, path: "user/login")
+        let deviceName = Host.current().localizedName ?? "Mac"
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "email": email,
-            "password": password
+            "password": password,
+            "long_lived": longLived,
+            "client": "wubi86-macos",
+            "device_name": deviceName
         ])
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -110,6 +137,51 @@ enum WubiCloudAPI {
         WubiCloudConfig.baseURL = baseURL
         WubiCloudConfig.userInfo = info
         return info
+    }
+
+    /// GET user/sessions。data.list 为当前仍有效的登录设备。
+    static func listSessions(
+        userInfo: WubiCloudUserInfo? = WubiCloudConfig.userInfo,
+        baseURL: String = WubiCloudConfig.baseURL
+    ) async throws -> [DeviceSession] {
+        guard let userInfo, userInfo.isLoggedIn else { throw APIError.notLoggedIn }
+        let url = try makeURL(base: baseURL, path: "user/sessions")
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        applyAuth(userInfo, to: &request)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validateHTTP(response)
+        applyRenewedToken(from: response)
+        let envelope = try JSONDecoder().decode(Envelope<SessionListData>.self, from: data)
+        guard envelope.success else {
+            throw APIError.serverMessage(envelope.message ?? "获取登录设备失败")
+        }
+        return envelope.data?.list ?? []
+    }
+
+    /// DELETE user/sessions，body 为 {id}。退出该设备上的登录。
+    @discardableResult
+    static func revokeSession(
+        id: Int,
+        userInfo: WubiCloudUserInfo? = WubiCloudConfig.userInfo,
+        baseURL: String = WubiCloudConfig.baseURL
+    ) async throws -> String {
+        guard let userInfo, userInfo.isLoggedIn else { throw APIError.notLoggedIn }
+        guard id > 0 else { throw APIError.serverMessage("参数错误：id") }
+        let url = try makeURL(base: baseURL, path: "user/sessions")
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        applyAuth(userInfo, to: &request)
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["id": id])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validateHTTP(response)
+        applyRenewedToken(from: response)
+        let envelope = try JSONDecoder().decode(Envelope<EmptyData>.self, from: data)
+        guard envelope.success else {
+            throw APIError.serverMessage(envelope.message ?? "退出该设备失败")
+        }
+        return envelope.message ?? "已退出该设备"
     }
 
     struct DictMeta: Decodable {
