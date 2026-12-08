@@ -222,8 +222,9 @@ final class CandidateRankPanel: NSObject, NSTableViewDataSource, NSTableViewDele
         onClosed = nil
         preedit = ""
         if shouldReload {
-            _ = RimeSession.shared.reloadUserDictionary()
-            callback?(code)
+            RimeSession.shared.reloadUserDictionaryInBackground { _ in
+                callback?(code)
+            }
         }
         if syncUserDict {
             UserDictAutoSync.noteLocalEdit()

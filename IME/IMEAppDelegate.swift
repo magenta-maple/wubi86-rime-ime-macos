@@ -61,6 +61,7 @@ enum MeifengIMEMain {
         UserDictEngineReload.install()
         // 各软件会记住自己的输入法；选中玫枫后再点别的输入框，要跟着过去
         MeifengInputSourceLock.install()
+        ShiftTapMonitor.install()
         IMEAppDelegate.appendLaunchLog("main entered, IMKServer ready")
         app.run()
     }

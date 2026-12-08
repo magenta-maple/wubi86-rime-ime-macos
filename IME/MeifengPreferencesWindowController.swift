@@ -3,8 +3,6 @@ import AppKit
 /// IMK showPreferences: 使用的窗口控制器（Info.plist InputMethodServerPreferencesWindowControllerClass）
 @objc(MeifengPreferencesWindowController)
 final class MeifengPreferencesWindowController: NSWindowController, NSWindowDelegate {
-    private var restoreProhibitedOnClose = false
-
     @objc override init(window: NSWindow?) {
         // IMK 常走 alloc/init → init(window: nil)，必须在这里建好窗口
         if let window {
@@ -112,9 +110,10 @@ final class MeifengPreferencesWindowController: NSWindowController, NSWindowDele
             win.contentView = IMESettingsControls.makeFormView(size: use)
             win.setContentSize(use)
         }
-        if NSApp.activationPolicy() == .prohibited {
+        // 只要能弹出设置就切到 accessory。关窗后不要再设回 prohibited：
+        // prohibited 会导致 flagsChanged 丢了，Shift 单击切中英失效。
+        if NSApp.activationPolicy() != .accessory {
             NSApp.setActivationPolicy(.accessory)
-            restoreProhibitedOnClose = true
         }
         super.showWindow(sender)
         NSApp.activate(ignoringOtherApps: true)
@@ -122,10 +121,4 @@ final class MeifengPreferencesWindowController: NSWindowController, NSWindowDele
         window?.orderFrontRegardless()
     }
 
-    func windowWillClose(_ notification: Notification) {
-        // 设置窗口曾把进程改成 accessory 时，关掉后改回去，否则其它软件的输入法菜单会空。
-        guard restoreProhibitedOnClose else { return }
-        restoreProhibitedOnClose = false
-        NSApp.setActivationPolicy(.prohibited)
-    }
 }

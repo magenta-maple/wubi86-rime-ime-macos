@@ -169,12 +169,11 @@ final class DeleteCandidatePanel: NSObject, NSWindowDelegate {
         setStatus("正在从「\(hit.sourceTitle)」删除并重新加载…", color: .secondaryLabelColor)
         do {
             try DictLexiconIndex.shared.remove(hit)
-            let reloaded = RimeSession.shared.reloadUserDictionary()
             let finish = onDeleted
             onDeleted = nil
             closePanel()
-            if reloaded {
-                DispatchQueue.main.async {
+            RimeSession.shared.reloadUserDictionaryInBackground { reloaded in
+                if reloaded {
                     finish?(code)
                 }
             }

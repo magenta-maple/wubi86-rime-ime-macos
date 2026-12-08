@@ -270,7 +270,7 @@ struct SetupView: View {
                 DispatchQueue.main.async {
                     IMEInstaller.finishInstallOnMain()
                     status = IMEInstaller.statusText()
-                    message = "已安装到 ~/Library/Input Methods，并尝试加入菜单栏。若列表仍没有，请到系统设置 → 键盘 → 输入法里删掉再添加一次「玫枫五笔」。"
+                    message = "已安装到 /Library/Input Methods（需管理员权限），并尝试加入菜单栏。若列表仍没有，请到系统设置 → 键盘 → 输入法里删掉再添加一次「玫枫五笔」。"
                     isBusy = false
                 }
             } catch {

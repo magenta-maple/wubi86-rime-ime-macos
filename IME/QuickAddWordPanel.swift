@@ -524,23 +524,26 @@ final class QuickAddWordPanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
             QuickAddPrefs.selectedGroupIndex = groupIndex
             // 不要走 deployNow：它会 finalize 正在用的 librime，菜单还在但按键全部失效
             DictLexiconIndex.shared.invalidate()
-            let reloaded = RimeSession.shared.reloadUserDictionary()
-            if reloaded {
-                if closeAfter {
-                    panel.performClose(nil)
-                    return true
+            let groupTitle = groupPopup.titleOfSelectedItem ?? "当前分组"
+            setStatus("已写入，正在重新加载词库…", color: .secondaryLabelColor)
+            RimeSession.shared.reloadUserDictionaryInBackground { [weak self] reloaded in
+                guard let self else { return }
+                if reloaded {
+                    if closeAfter {
+                        self.panel.performClose(nil)
+                        return
+                    }
+                    self.setStatus("已添加到「\(groupTitle)」。", color: .secondaryLabelColor)
+                    self.wordField.stringValue = ""
+                    self.codeField.stringValue = ""
+                    self.weightField.stringValue = ""
+                    self.refreshSameCode()
+                    self.panel.makeFirstResponder(self.wordField)
+                } else {
+                    self.setStatus("已写入，但词库重载失败。", color: .systemRed)
                 }
-                setStatus("已添加到「\(groupPopup.titleOfSelectedItem ?? "当前分组")」。", color: .secondaryLabelColor)
-                wordField.stringValue = ""
-                codeField.stringValue = ""
-                weightField.stringValue = ""
-                refreshSameCode()
-                panel.makeFirstResponder(wordField)
-                return true
-            } else {
-                setStatus("已写入，但词库重载失败。", color: .systemRed)
-                return false
             }
+            return true
         } catch {
             setStatus(error.localizedDescription, color: .systemRed)
             return false

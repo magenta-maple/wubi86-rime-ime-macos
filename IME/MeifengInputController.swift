@@ -9,13 +9,27 @@ final class MeifengInputController: IMKInputController {
     private let panel = CandidatePanelController()
     private let modeHint = ModeHintController()
     private var currentClient: (any IMKTextInput)?
-    private var asciiMode = false
+    // 中英模式跟输入法进程走，换输入框 / 新建控制器时不要丢。
+    private static var sharedAsciiMode = false
+    private var asciiMode: Bool {
+        get { Self.sharedAsciiMode }
+        set { Self.sharedAsciiMode = newValue }
+    }
     // 取消已经排上、但输入框已经失焦的光标提示。
     private var caretHintToken = 0
     // 这段时间内系统清浮层时，保留刚出现的中/英提示。
     private var caretHintArmedUntil: Date?
-    private var shiftIsSticky = false
-    private var sawOtherKeyWithShift = false
+    // 粘性挂进程上：IMK 和全局监听可能各收一半按下/抬起。
+    private static var shiftIsSticky = false
+    private static var sawOtherKeyWithShift = false
+    private var shiftIsSticky: Bool {
+        get { Self.shiftIsSticky }
+        set { Self.shiftIsSticky = newValue }
+    }
+    private var sawOtherKeyWithShift: Bool {
+        get { Self.sawOtherKeyWithShift }
+        set { Self.sawOtherKeyWithShift = newValue }
+    }
     // 大写锁定状态；提示里大写优先于中英
     private var capsLockOn = false
     // 预置候选（date / time）由输入法自行分页，记录当前页与所属编码。
@@ -40,6 +54,8 @@ final class MeifengInputController: IMKInputController {
     private var preferencesWindowController: MeifengPreferencesWindowController?
     // 菜单交给另一个进程绘制，必须自己留着，否则项会被释放掉
     private var inputMenu: NSMenu?
+    // 当前这次 handle 是否来自系统按键重复（长按退格加速用）
+    private var handlingKeyRepeat = false
 
     private func log(_ msg: String) {
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(msg)\n"
@@ -86,7 +102,7 @@ final class MeifengInputController: IMKInputController {
         Self.activeController = self
         RimeSession.shared.prepareInBackground()
         let busy = RimeSession.shared.menuExplanation
-        log("activateServer rime=\(busy ?? "ready") client=\(currentClient != nil)")
+        log("activateServer rime=\(busy ?? "ready") ascii=\(asciiMode) client=\(currentClient != nil)")
         // 记录当前大小写状态，光标提示要优先显示「大写」
         capsLockOn = NSEvent.modifierFlags.contains(.capsLock)
         // 光标出现时先标出当前中/英，避免打字后才发现要切换。可在设置里关闭。
@@ -140,6 +156,7 @@ final class MeifengInputController: IMKInputController {
         defer { if passToClient { noteKeyPassedToClient(event) } }
         currentClient = (sender as? IMKTextInput) ?? currentClient
         Self.activeController = self
+        handlingKeyRepeat = event.isARepeat
 
         if event.type == .flagsChanged {
             // 删除确认框开着时，Shift 不要切成英文。
@@ -150,6 +167,7 @@ final class MeifengInputController: IMKInputController {
             if QuickAddWordPanel.shared.isOpen {
                 return true
             }
+            ShiftTapMonitor.noteIMKFlagsChanged()
             return handleFlagsChanged(event)
         }
         guard event.type == .keyDown else { return false }
@@ -210,12 +228,19 @@ final class MeifengInputController: IMKInputController {
             return true
         }
 
+        // 退格：有溢出码先削溢出；无编码时直接交给宿主，长按回删才跟系统一样快。
         if !asciiMode,
            event.keyCode == UInt16(kVK_Delete),
-           event.modifierFlags.intersection([.control, .option, .command]).isEmpty,
-           !unmatchedOverflow.isEmpty {
-            unmatchedOverflow.removeLast()
-            return consumeRimeUpdate()
+           event.modifierFlags.intersection([.control, .option, .command]).isEmpty {
+            if !unmatchedOverflow.isEmpty {
+                unmatchedOverflow.removeLast()
+                return consumeRimeUpdate()
+            }
+            if punctSymbols.isEmpty,
+               RimeSession.shared.bridgeEngine.peekSnapshot()?.isComposing != true {
+                passToClient = true
+                return false
+            }
         }
 
         // 标点在输入法里处理。有候选时交给 Rime，避免打断翻页和选词；无候选时先顶英文上屏再出标点。
@@ -597,12 +622,22 @@ final class MeifengInputController: IMKInputController {
     }
 
     private func handleFlagsChanged(_ event: NSEvent) -> Bool {
+        Self.applyShiftFlags(event)
+    }
+
+    // IMK 与全局监听共用。松手立刻切，无防抖。
+    @discardableResult
+    static func applyShiftFlags(_ event: NSEvent) -> Bool {
+        let controller = activeController
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        // 大写锁定变化：按中英提示同样的样式显示，锁定时优先显示「大写」
         let caps = flags.contains(.capsLock)
-        if caps != capsLockOn {
-            capsLockOn = caps
-            modeHint.show(asciiMode: asciiMode, capsLock: caps, caretRect: insertionCaretRect())
+        if let controller, caps != controller.capsLockOn {
+            controller.capsLockOn = caps
+            controller.modeHint.show(
+                asciiMode: controller.asciiMode,
+                capsLock: caps,
+                caretRect: controller.insertionCaretRect()
+            )
         }
         let shiftDown = flags.contains(.shift)
         if shiftDown {
@@ -611,16 +646,20 @@ final class MeifengInputController: IMKInputController {
             return false
         }
         if shiftIsSticky, !sawOtherKeyWithShift {
-            asciiMode.toggle()
-            log("asciiMode=\(asciiMode)")
-            let caret = insertionCaretRect()
-            if asciiMode {
-                commitOrClearPending(forceCommitRaw: true)
-                panel.hide()
-                clearMarkedText()
-            }
-            modeHint.show(asciiMode: asciiMode, capsLock: capsLockOn, caretRect: caret)
+            sharedAsciiMode.toggle()
             shiftIsSticky = false
+            guard let controller else { return true }
+            let caret = controller.insertionCaretRect()
+            if controller.asciiMode {
+                controller.commitOrClearPending(forceCommitRaw: true)
+                controller.panel.hide()
+                controller.clearMarkedText()
+            }
+            controller.modeHint.show(
+                asciiMode: controller.asciiMode,
+                capsLock: controller.capsLockOn,
+                caretRect: caret
+            )
             return true
         }
         shiftIsSticky = false
@@ -749,9 +788,9 @@ final class MeifengInputController: IMKInputController {
             let start = min(specialPage * pageSize, max(texts.count - 1, 0))
             page = Array(texts[start..<min(start + pageSize, texts.count)])
         }
-        let codes = candidateCodes(for: page, preedit: preedit)
-        // 备注按当前页对齐：Rime 的 comment 优先，缺失时回退到码表备注。
-        let pageComments = candidateComments(comments, for: page, preedit: preedit)
+        // 长按退格时跳过码表查询，先把候选刷出来；松手后的单次按键会带上编码/备注。
+        let codes = handlingKeyRepeat ? [] : candidateCodes(for: page, preedit: preedit)
+        let pageComments = handlingKeyRepeat ? [] : candidateComments(comments, for: page, preedit: preedit)
         panel.show(candidates: page, codes: codes, comments: pageComments, caretRect: caret) { [weak self] idx in
             _ = self?.selectCandidate(index: idx)
         }
@@ -1105,7 +1144,6 @@ final class MeifengInputController: IMKInputController {
         prefs.isEnabled = true
         menu.addItem(prefs)
         inputMenu = menu
-        log("menu built items=\(menu.numberOfItems)")
         return menu
     }
 

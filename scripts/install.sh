@@ -4,8 +4,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DD="$ROOT/build/DerivedDataRelease"
 APP="$DD/Build/Products/Release/玫枫五笔.app"
 IME_SRC="$APP/Contents/Resources/MeifengWubiIME.payload"
-IME_DEST="$HOME/Library/Input Methods/MeifengWubiIME.app"
-IME_SYSTEM="/Library/Input Methods/MeifengWubiIME.app"
+# 装到系统目录才会 IsSecure=1（豆包/鼠须管同款）；用户目录会被 Secure Input 灰掉。
+IME_DEST="/Library/Input Methods/MeifengWubiIME.app"
+IME_USER="$HOME/Library/Input Methods/MeifengWubiIME.app"
 LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 cd "$ROOT"
@@ -32,21 +33,19 @@ do
   [[ -e "$p" ]] && "$LSREG" -u "$p" 2>/dev/null || true
 done
 
-# 系统目录旧包会抢先启动（root 安装），导致用户目录新构建不生效。
-if [[ -e "$IME_SYSTEM" ]]; then
-  "$LSREG" -u "$IME_SYSTEM" 2>/dev/null || true
-  echo "检测到系统目录旧输入法，正在删除（需管理员密码）…"
-  if osascript -e "do shell script \"rm -rf \\\"$IME_SYSTEM\\\"\" with administrator privileges" >/dev/null; then
-    echo "已删除: $IME_SYSTEM"
-  else
-    echo "警告: 未能删除 $IME_SYSTEM。若不删，菜单栏仍可能跑旧进程，新改动（含造词图标）不会出现。"
-  fi
+# 清掉用户目录旧副本，避免 IsSecure=0 的进程抢先启动
+if [[ -e "$IME_USER" ]]; then
+  "$LSREG" -u "$IME_USER" 2>/dev/null || true
+  rm -rf "$IME_USER"
+  echo "已移除用户目录旧安装: $IME_USER"
 fi
 
-mkdir -p "$HOME/Library/Input Methods"
-# 不要先 lsregister -u 用户目录的包。-u 会把它标成 launch-disabled，正在运行的输入法服务要到下次登录才重新扫到。
-rm -rf "$IME_DEST"
-cp -R "$IME_SRC" "$IME_DEST"
+echo "正在安装到系统目录（需管理员密码，与豆包相同）…"
+if ! osascript -e "do shell script \"/bin/rm -rf \\\"$IME_DEST\\\" && /bin/mkdir -p \\\"/Library/Input Methods\\\" && /bin/cp -R \\\"$IME_SRC\\\" \\\"$IME_DEST\\\" && /usr/sbin/chown -R root:wheel \\\"$IME_DEST\\\"\" with administrator privileges" >/dev/null; then
+  echo "安装到 $IME_DEST 失败（未授权或拷贝出错）"
+  exit 1
+fi
+echo "已安装: $IME_DEST"
 
 # 预编译词库（缺 build 时输入法无候选）
 if [[ ! -f "$HOME/Library/Application Support/MeifengWubi/rime/build/wubi86_jidian.table.bin" ]]; then
@@ -59,10 +58,9 @@ fi
 # 系统设置开着时改输入源容易叠出幽灵行
 osascript -e 'tell application "System Settings" to quit' >/dev/null 2>&1 || true
 
-# refresh 会先注销幽灵路径，再登记用户目录副本。已启用时不再 disable / enable，避免多弹允许窗口。
+# refresh 会先注销幽灵路径，再登记系统目录副本。已启用时不再 disable / enable，避免多弹允许窗口。
 xcrun swiftc "$ROOT/scripts/check_tis.swift" -o /tmp/check_tis_meifeng \
   -framework Foundation -framework Carbon
-# 先登记用户目录副本，再打开宿主。宿主启动时可能把包内 payload 登记进来，后面再清掉并重新登记用户目录。
 /tmp/check_tis_meifeng refresh
 open "$APP"
 sleep 1
@@ -70,7 +68,8 @@ for p in \
   "$APP/Contents/Resources/MeifengWubiIME.payload" \
   "/Applications/MeifengWubi.app/Contents/Resources/MeifengWubiIME.payload" \
   "/Applications/玫枫五笔.app/Contents/Resources/MeifengWubiIME.payload" \
-  "$DD/Build/Products/Release/MeifengWubiIME.app"
+  "$DD/Build/Products/Release/MeifengWubiIME.app" \
+  "$IME_USER"
 do
   "$LSREG" -u "$p" 2>/dev/null || true
 done
@@ -79,14 +78,11 @@ done
 killall MeifengWubiIME 2>/dev/null || true
 
 echo "已安装到: $IME_DEST"
-if [[ -e "$IME_SYSTEM" ]]; then
-  echo "注意: $IME_SYSTEM 仍在，请手动删掉后重开输入法。"
-fi
 echo "菜单栏应显示「玫枫」；设置里名称为「玫枫五笔」。请在文本框试打 gw（瓜）等。"
 echo "若仍看不到，关掉系统设置后重跑本脚本；重复项请在「键盘 → 输入法 → 编辑…」用「-」删到一条。"
-# 确认当前没有系统目录进程
-if pgrep -lf '/Library/Input Methods/MeifengWubiIME' >/dev/null 2>&1; then
-  echo "警告: 仍有进程来自 /Library/Input Methods/MeifengWubiIME.app，请删掉该目录后重跑本脚本。"
+# 确认没有用户目录进程
+if pgrep -lf "$HOME/Library/Input Methods/MeifengWubiIME" >/dev/null 2>&1; then
+  echo "警告: 仍有进程来自用户目录，请删掉 ~/Library/Input Methods/MeifengWubiIME.app 后重跑。"
 fi
 # 确认 LS 不再指向 payload
 if "$LSREG" -dump 2>/dev/null | rg -q 'MeifengWubiIME\.payload'; then

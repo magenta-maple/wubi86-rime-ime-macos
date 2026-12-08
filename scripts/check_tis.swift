@@ -2,13 +2,14 @@ import Carbon
 import Foundation
 
 // cleanup：只注销幽灵路径，不 disable / enable。安装脚本用它，避免每次都弹「允许输入法」。
-// refresh：同样先清幽灵路径，再把用户目录的包重新登记给正在运行的输入法服务，不杀菜单进程。
+// refresh：同样先清幽灵路径，再把系统目录的包重新登记给正在运行的输入法服务，不杀菜单进程。
 let args = CommandLine.arguments.dropFirst()
 let cleanupOnly = args.contains("cleanup")
 let refreshOnly = args.contains("refresh")
 
-let path = NSString(string: "~/Library/Input Methods/MeifengWubiIME.app").expandingTildeInPath
-let systemPath = "/Library/Input Methods/MeifengWubiIME.app"
+// 系统目录安装 → IsSecure=1（与豆包一致）；用户目录旧副本视为幽灵。
+let path = "/Library/Input Methods/MeifengWubiIME.app"
+let userPath = NSString(string: "~/Library/Input Methods/MeifengWubiIME.app").expandingTildeInPath
 let bundleId = "cn.kylebing.inputmethod.meifengwubi"
 let modeId = "cn.kylebing.inputmethod.meifengwubi.wubi"
 let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
@@ -25,7 +26,7 @@ func unregister(_ item: String) {
     print("unregister:", item)
 }
 
-// 只注销构建目录 / Applications 宿主包内 payload / 系统目录旧副本。
+// 只注销构建目录 / Applications 宿主包内 payload / 用户目录旧副本。
 let home = FileManager.default.homeDirectoryForCurrentUser
 let roots = [
     home.appendingPathComponent("Library/Developer/Xcode/DerivedData"),
@@ -36,6 +37,7 @@ let names: Set<String> = ["MeifengWubiIME.app", "MeifengWubiIME.payload"]
 var stale: [String] = [
     "/Applications/MeifengWubi.app/Contents/Resources/MeifengWubiIME.payload",
     "/Applications/玫枫五笔.app/Contents/Resources/MeifengWubiIME.payload",
+    userPath,
 ]
 for root in roots where FileManager.default.fileExists(atPath: root.path) {
     guard let enumerator = FileManager.default.enumerator(
@@ -49,7 +51,6 @@ for root in roots where FileManager.default.fileExists(atPath: root.path) {
     }
 }
 stale.forEach(unregister)
-if systemPath != path { unregister(systemPath) }
 print("kept:", path)
 
 guard FileManager.default.fileExists(atPath: path) else {

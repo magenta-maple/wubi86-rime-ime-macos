@@ -154,6 +154,17 @@ final class RimeSession {
         return startLocked(forceFullCheck: false)
     }
 
+    /// 后台重载用户词，不堵 IMK 主线程。部署期间 beginInput 会 tryLock 失败，按键直通英文。
+    func reloadUserDictionaryInBackground(completion: ((Bool) -> Void)? = nil) {
+        setPhase(.deploying)
+        startQueue.async { [weak self] in
+            let ok = self?.reloadUserDictionary() ?? false
+            if let completion {
+                DispatchQueue.main.async { completion(ok) }
+            }
+        }
+    }
+
     /// `deployNow` 会 finalize 全局 librime。输入法进程里调用后必须重建，否则菜单还在但按键无效。
     @discardableResult
     func restartAfterExternalDeploy() -> Bool {

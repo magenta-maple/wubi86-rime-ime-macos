@@ -3,14 +3,16 @@ import Carbon
 import Foundation
 
 enum IMEInstaller {
-    // 用户目录安装，无需管理员权限（与改系统 /Library 的 osascript 提权无关）
+    // 装到 /Library 才会被系统标成 IsSecure=1（与豆包/鼠须管一致），密码框 Secure Input 下仍可切换。
     static var installedIMEURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Input Methods/MeifengWubiIME.app")
+        URL(fileURLWithPath: "/Library/Input Methods/MeifengWubiIME.app")
     }
 
-    // 若曾装到系统目录，安装时一并注销，避免双份
-    private static let legacySystemIMEURL = URL(fileURLWithPath: "/Library/Input Methods/MeifengWubiIME.app")
+    // 旧版装在用户目录；安装时删掉，避免双份且 IsSecure=0 抢先启动。
+    private static let legacyUserIMEURL: URL = {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Input Methods/MeifengWubiIME.app")
+    }()
 
     static let bundleId = "cn.kylebing.inputmethod.meifengwubi"
     static let modeId = "cn.kylebing.inputmethod.meifengwubi.wubi"
@@ -23,9 +25,9 @@ enum IMEInstaller {
             return "已安装且已启用（系统设置 → 键盘 → 输入法 → 简体中文 → 玫枫五笔）\(componentNote)"
         }
         if exists {
-            return "已安装到 ~/Library/Input Methods/，请点「安装 / 更新」启用（会自动加入菜单栏列表）\(componentNote)"
+            return "已安装到 /Library/Input Methods/，请点「安装 / 更新」启用（会自动加入菜单栏列表）\(componentNote)"
         }
-        return "尚未安装到 ~/Library/Input Methods/"
+        return "尚未安装到 /Library/Input Methods/（需管理员权限）"
     }
 
     /// 宿主包里携带的输入法组件版本（Sparkle 更新宿主后，这份是新的）
@@ -34,7 +36,7 @@ enum IMEInstaller {
         return bundleVersion(at: url)
     }
 
-    /// 已安装到 ~/Library/Input Methods 的输入法版本
+    /// 已安装到 /Library/Input Methods 的输入法版本
     static var installedIMEVersion: (version: String, build: Int)? {
         bundleVersion(at: installedIMEURL)
     }
@@ -78,8 +80,6 @@ enum IMEInstaller {
                 NSLocalizedDescriptionKey: "宿主包内找不到 MeifengWubiIME.payload，请先完整编译 MeifengWubi 目标"
             ])
         }
-        let fm = FileManager.default
-        try fm.createDirectory(at: installedIMEURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         let kill = Process()
         kill.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
@@ -87,13 +87,39 @@ enum IMEInstaller {
         try? kill.run()
         kill.waitUntilExit()
 
-        // 只注销包内 payload 和系统目录旧副本。用户目录那份不能先 -u，否则会被标成 launch-disabled。
-        unregisterPaths([embedded.path, legacySystemIMEURL.path])
+        // 注销包内 payload 与用户目录旧副本；系统目录这份覆盖安装，不要先 -u。
+        unregisterPaths([embedded.path, legacyUserIMEURL.path])
 
-        if fm.fileExists(atPath: installedIMEURL.path) {
-            try fm.removeItem(at: installedIMEURL)
+        // /Library 需要管理员权限（与豆包相同），否则 IsSecure 仍为 0。
+        let dest = shellSingleQuoted(installedIMEURL.path)
+        let userLegacy = shellSingleQuoted(legacyUserIMEURL.path)
+        let src = shellSingleQuoted(embedded.path)
+        let shell =
+            "/bin/rm -rf \(dest) \(userLegacy); " +
+            "/bin/mkdir -p '/Library/Input Methods'; " +
+            "/bin/cp -R \(src) \(dest); " +
+            "/usr/sbin/chown -R root:wheel \(dest)"
+        let escaped = shell
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "do shell script \"\(escaped)\" with administrator privileges"
+        var error: NSDictionary?
+        guard NSAppleScript(source: script)?.executeAndReturnError(&error) != nil else {
+            let detail = (error?[NSAppleScript.errorMessage] as? String) ?? "未知错误"
+            throw NSError(domain: "IMEInstaller", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "安装到 /Library/Input Methods 失败：\(detail)"
+            ])
         }
-        try fm.copyItem(at: embedded, to: installedIMEURL)
+        guard FileManager.default.fileExists(atPath: installedIMEURL.path) else {
+            throw NSError(domain: "IMEInstaller", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "管理员安装后未找到 \(installedIMEURL.path)"
+            ])
+        }
+    }
+
+    // 给 do shell script 用的单引号路径。
+    private static func shellSingleQuoted(_ path: String) -> String {
+        "'\(path.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
     static func finishInstallOnMain() {
@@ -176,7 +202,7 @@ enum IMEInstaller {
         var paths = [
             "/Applications/MeifengWubi.app/Contents/Resources/MeifengWubiIME.payload",
             "/Applications/玫枫五笔.app/Contents/Resources/MeifengWubiIME.payload",
-            legacySystemIMEURL.path,
+            legacyUserIMEURL.path,
         ]
         if let embedded = Bundle.main.url(forResource: "MeifengWubiIME", withExtension: "payload") {
             paths.append(embedded.path)
@@ -187,23 +213,23 @@ enum IMEInstaller {
     /// 刷新状态时清构建目录里的旧副本。会遍历 DerivedData，必须放后台。
     static func unregisterStaleBuildCopies() {
         unregisterBuildProductCopies()
-        unregisterPaths([legacySystemIMEURL.path])
+        unregisterPaths([legacyUserIMEURL.path])
     }
 
     /// 打开宿主时调用：已启用只刷新登记，不 disable，避免刚选中的输入法掉线。
     static func ensureEnabledOnMain() {
         precondition(Thread.isMainThread, "TIS 必须在主线程")
-        // 打开宿主时不杀正在打字的输入法进程，只把登记刷新到用户目录副本。
+        // 打开宿主时不杀正在打字的输入法进程，只把登记刷新到系统目录副本。
         adoptInstalledBundle(restartIME: false)
     }
 
-    /// 安装或手动刷新后，把用户目录输入法重新登记为当前项。调用前应已在后台清完幽灵路径。
+    /// 安装或手动刷新后，把系统目录输入法重新登记为当前项。调用前应已在后台清完幽灵路径。
     static func reassertInstalledIME() {
         precondition(Thread.isMainThread, "TIS 必须在主线程")
         adoptInstalledBundle(restartIME: false)
     }
 
-    // 已启用时只重新登记用户目录的包，不 disable、不杀菜单进程。首次安装才走完整启用。
+    // 已启用时只重新登记系统目录的包，不 disable、不杀菜单进程。首次安装才走完整启用。
     private static func adoptInstalledBundle(restartIME: Bool) {
         precondition(Thread.isMainThread, "adoptInstalledBundle 必须在主线程")
         guard FileManager.default.fileExists(atPath: installedIMEURL.path) else { return }
