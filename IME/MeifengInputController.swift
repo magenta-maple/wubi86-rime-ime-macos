@@ -106,7 +106,8 @@ final class MeifengInputController: IMKInputController {
         // 记录当前大小写状态，光标提示要优先显示「大写」
         capsLockOn = NSEvent.modifierFlags.contains(.capsLock)
         // 光标出现时先标出当前中/英，避免打字后才发现要切换。可在设置里关闭。
-        if IMEAppearancePrefs.showCaretModeHint, !IMEHostWorkarounds.skipsClientGeometry() {
+        // 腾讯宿主失活栈脆弱，切入时也不主动刷光标几何提示。
+        if IMEAppearancePrefs.showCaretModeHint, !IMEHostWorkarounds.skipsClientTeardown() {
             scheduleModeHintAtCaret()
         }
     }
@@ -121,7 +122,7 @@ final class MeifengInputController: IMKInputController {
         panel.hide()
         // 输入框失焦后提示不再属于当前会话，立刻收掉，避免残留在别的窗口上。
         modeHint.hide()
-        if !IMEHostWorkarounds.skipsClientGeometry() {
+        if !IMEHostWorkarounds.skipsClientTeardown() {
             clearMarkedText()
         }
         super.deactivateServer(sender)
@@ -850,7 +851,6 @@ final class MeifengInputController: IMKInputController {
 
     // 当前插入点的屏幕矩形。段尾用前一个字的右缘，避免下标越界拿到空矩形。
     private func focusedInsertionCaretRect() -> NSRect? {
-        if IMEHostWorkarounds.skipsClientGeometry() { return nil }
         guard let client = currentClient ?? (client() as? IMKTextInput) else { return nil }
         let selected = client.selectedRange()
         guard selected.location != NSNotFound else { return nil }
@@ -864,7 +864,7 @@ final class MeifengInputController: IMKInputController {
 
         var rect = NSRect.zero
         _ = client.attributes(forCharacterIndex: index, lineHeightRectangle: &rect)
-        if rect.width == 0, rect.height == 0, rect.origin == .zero {
+        if !IMEHostWorkarounds.isUsableCaretRect(rect) {
             return nil
         }
         if atTrailingEdge {
@@ -874,28 +874,24 @@ final class MeifengInputController: IMKInputController {
         if rect.height < 1 {
             rect.size.height = 16
         }
+        IMEHostWorkarounds.rememberValidCaretRect(rect)
         return rect
     }
 
     /// 当前插入点的屏幕矩形，供模式提示贴在光标旁。
     private func insertionCaretRect() -> NSRect {
-        if IMEHostWorkarounds.skipsClientGeometry() {
-            let p = NSEvent.mouseLocation
-            return NSRect(x: p.x, y: p.y, width: 1, height: 16)
-        }
         guard let client = currentClient ?? (client() as? IMKTextInput) else {
-            let p = NSEvent.mouseLocation
-            return NSRect(x: p.x, y: p.y, width: 1, height: 16)
+            return IMEHostWorkarounds.fallbackCaretRect()
         }
         var caret = NSRect.zero
         _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &caret)
-        if caret.width == 0, caret.height == 0, caret.origin == .zero {
-            let p = NSEvent.mouseLocation
-            return NSRect(x: p.x, y: p.y, width: 1, height: 16)
+        if !IMEHostWorkarounds.isUsableCaretRect(caret) {
+            return IMEHostWorkarounds.fallbackCaretRect()
         }
         if caret.height < 1 {
             caret.size.height = 16
         }
+        IMEHostWorkarounds.rememberValidCaretRect(caret)
         return caret
     }
 
@@ -904,22 +900,16 @@ final class MeifengInputController: IMKInputController {
         if let rect = QuickAddWordPanel.shared.compositionScreenRect() {
             return rect
         }
-        if IMEHostWorkarounds.skipsClientGeometry() {
-            let p = NSEvent.mouseLocation
-            return NSRect(x: p.x, y: p.y, width: 0, height: 16)
-        }
         guard let client = currentClient ?? (client() as? IMKTextInput) else {
-            let p = NSEvent.mouseLocation
-            return NSRect(x: p.x, y: p.y, width: 0, height: 16)
+            return IMEHostWorkarounds.fallbackCaretRect()
         }
 
         var start = NSRect.zero
         _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &start)
 
-        // 无有效几何时退回鼠标
-        if start.origin.x == 0, start.origin.y == 0, start.width == 0, start.height == 0 {
-            let p = NSEvent.mouseLocation
-            return NSRect(x: p.x, y: p.y, width: 0, height: 16)
+        // 无有效几何时：上次光标 → 焦点框 → 鼠标（微信以前直接用鼠标所以会跟指针跑）
+        if !IMEHostWorkarounds.isUsableCaretRect(start) {
+            return IMEHostWorkarounds.fallbackCaretRect()
         }
 
         // 取编码末字符位置，拼出整段 preedit 宽度
@@ -932,9 +922,17 @@ final class MeifengInputController: IMKInputController {
                 let maxX = max(start.origin.x + max(start.width, 1), end.origin.x + max(end.width, 1))
                 let minY = min(start.origin.y, end.origin.y)
                 let maxY = max(start.origin.y + start.height, end.origin.y + end.height)
-                return NSRect(x: minX, y: minY, width: max(maxX - minX, 1), height: max(maxY - minY, 16))
+                let combined = NSRect(
+                    x: minX,
+                    y: minY,
+                    width: max(maxX - minX, 1),
+                    height: max(maxY - minY, 16)
+                )
+                IMEHostWorkarounds.rememberValidCaretRect(combined)
+                return combined
             }
         }
+        IMEHostWorkarounds.rememberValidCaretRect(start)
         return start
     }
 
@@ -1109,7 +1107,7 @@ final class MeifengInputController: IMKInputController {
             commitOrClearPending(forceCommitRaw: true)
             panel.hide()
             modeHint.hide()
-            if !IMEHostWorkarounds.skipsClientGeometry() {
+            if !IMEHostWorkarounds.skipsClientTeardown() {
                 clearMarkedText()
             }
         }
